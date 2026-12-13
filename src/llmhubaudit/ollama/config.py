@@ -19,6 +19,11 @@ SWAP_WARN_OUT_MB = 500
 GPU_LOW_PCT = 99.0
 OLLAMA_START_TIMEOUT_S = 20
 
+# CPU fallback detection (Issue #6).
+# If ollama ps reports any CPU usage for the model (i.e. ps_gpu_pct < 100),
+# the test is interrupted and failed. Check interval in seconds.
+CPU_FALLBACK_CHECK_INTERVAL_S = 180  # check once every 3 minutes
+
 TEST_PROMPT_COLD = "What is 2 + 2? Use the provided tool to calculate."
 TEST_PROMPT_WARM = "What is 17 + 25? Use the provided tool to calculate."
 TEST_TOOL = {

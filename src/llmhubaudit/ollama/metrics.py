@@ -6,6 +6,7 @@ timing extraction, percentile computation, and the composite score.
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from typing import Any, cast
@@ -13,7 +14,9 @@ from typing import Any, cast
 import psutil
 import requests
 
-from .config import SAMPLE_SEC
+from .config import CPU_FALLBACK_CHECK_INTERVAL_S, SAMPLE_SEC
+
+log = logging.getLogger(__name__)
 
 
 def _battery_pct() -> str | float:
@@ -47,6 +50,21 @@ def _percentile(values: list[float], p: float) -> float:
     s = sorted(values)
     k = int(round((len(s) - 1) * p / 100))
     return round(s[k], 1)
+
+
+def detect_cpu_fallback(ps_gpu_pct: Any) -> bool:
+    """Return True if the model is considered to be running (at least partly) on CPU.
+
+    A CPU fallback is detected when ``ps_gpu_pct`` is a number strictly below
+    100, i.e. any portion of the model runs on CPU. Unknown/empty/non-numeric
+    values are treated as "no fallback" so a missing metric never falsely
+    fails a test.
+    """
+    try:
+        gpu = float(ps_gpu_pct)
+    except (TypeError, ValueError):
+        return False
+    return gpu < 100.0
 
 
 def _extract_timing(meta: dict[str, Any], duration_s: float) -> dict[str, Any]:
@@ -126,7 +144,7 @@ def _ps_fields(entry: dict[str, Any] | None) -> dict[str, Any]:
 class Sampler(threading.Thread):
     """Polls system + ollama-process state every SAMPLE_SEC while the main
     thread blocks. Tracks ollama process PIDs, refreshing every ~2s to catch
-    per-load runners.
+    per-load runners. Periodically checks /api/ps for CPU fallback (Issue #6).
     """
 
     def __init__(self, model: str) -> None:
@@ -136,8 +154,10 @@ class Sampler(threading.Thread):
         self._lock = threading.Lock()
         self.samples: list[dict[str, Any]] = []
         self.ps: dict[str, Any] | None = None
+        self.cpu_fallback_detected: bool = False
         self._ollama_pids = _find_ollama_pids()
         self._pid_refresh_counter = 0
+        self._ps_check_counter = 0
 
     def _ollama_rss_cpu(self) -> tuple[int, float]:
         rss, cpu = 0, 0.0
@@ -178,24 +198,36 @@ class Sampler(threading.Thread):
             "battery": _battery_pct(),
         }
 
+    def _check_ps(self) -> None:
+        """Poll /api/ps for the model, log the result, and flag CPU fallback."""
+        e = _ps_entry(self.model)
+        if e is None:
+            log.info(f"cpu fallback check {self.model}: model not in ollama ps output")
+            return
+        gpu = e.get("size_vram")
+        size = e.get("size") or 0
+        gpu_pct = round(100.0 * gpu / size, 1) if (size and gpu is not None) else ""
+        log.info(f"cpu fallback check {self.model}: ps_gpu_pct={gpu_pct} (size={size}, vram={gpu})")
+        if detect_cpu_fallback(gpu_pct):
+            self.cpu_fallback_detected = True
+            log.warning(f"CPU fallback detected for {self.model}: ps_gpu_pct={gpu_pct} < 100")
+        with self._lock:
+            self.ps = e
+
     def run(self) -> None:
         with self._lock:
             self.samples.append(self._snap())
         while not self._stop.wait(SAMPLE_SEC):
             with self._lock:
                 self.samples.append(self._snap())
-            if self.ps is None:
-                e = _ps_entry(self.model)
-                if e:
-                    with self._lock:
-                        self.ps = e
+            # Check /api/ps for CPU fallback every CPU_FALLBACK_CHECK_INTERVAL_S.
+            self._ps_check_counter += 1
+            if self._ps_check_counter * SAMPLE_SEC >= CPU_FALLBACK_CHECK_INTERVAL_S:
+                self._ps_check_counter = 0
+                self._check_ps()
         with self._lock:
             self.samples.append(self._snap())
-        if self.ps is None:
-            e = _ps_entry(self.model)
-            if e:
-                with self._lock:
-                    self.ps = e
+        self._check_ps()
 
     def stop(self) -> None:
         self._stop.set()
@@ -224,6 +256,8 @@ class Sampler(threading.Thread):
             "baseline_swap_used_mb": baseline_swap_used_mb,
         }
         out.update(_ps_fields(ps))
+        out["cpu_fallback"] = detect_cpu_fallback(out.get("ps_gpu_pct"))
+        out["cpu_fallback_detected"] = self.cpu_fallback_detected
         return out
 
 

@@ -7,7 +7,6 @@ composite score.
 
 """
 
-from .cli import main
 from .config import (
     ALL_REQUIRED_COLS,
     BASE_COLS,
@@ -68,7 +67,6 @@ from .state import (
 )
 
 __all__ = [
-    "main",
     "BASE_URL",
     "REGISTRY",
     "CSV",

@@ -6,6 +6,7 @@ from llmhubaudit.ollama.metrics import (
     _extract_timing,
     _percentile,
     compute_score,
+    detect_cpu_fallback,
 )
 
 
@@ -92,3 +93,67 @@ class TestComputeScore:
         }
         score = compute_score(r)
         assert score > 0
+
+
+class TestDetectCpuFallback:
+    """Tests for detect_cpu_fallback (Issue #6)."""
+
+    def test_gpu_fully_used_no_fallback(self):
+        assert detect_cpu_fallback(ps_gpu_pct=100.0) is False
+
+    def test_gpu_99_fallback(self):
+        assert detect_cpu_fallback(ps_gpu_pct=99.0) is True
+
+    def test_gpu_39_fallback(self):
+        assert detect_cpu_fallback(ps_gpu_pct=39.0) is True
+
+    def test_gpu_zero_fallback(self):
+        assert detect_cpu_fallback(ps_gpu_pct=0.0) is True
+
+    def test_gpu_unknown_no_fallback(self):
+        assert detect_cpu_fallback(ps_gpu_pct="") is False
+        assert detect_cpu_fallback(ps_gpu_pct=None) is False
+
+    def test_gpu_invalid_no_fallback(self):
+        assert detect_cpu_fallback(ps_gpu_pct="n/a") is False
+
+
+class TestSamplerCpuFallbackCheck:
+    """Tests for CPU fallback check logging in Sampler (Issue #6)."""
+
+    def test_check_ps_logs_and_flags_fallback(self, monkeypatch):
+        """_check_ps should log ps_gpu_pct and set cpu_fallback_detected when < 100."""
+        import llmhubaudit.ollama.metrics as metrics_mod
+
+        model_entry = {
+            "name": "granite4.1-guardian:8b-bf16",
+            "size": 18_000_000_000,
+            "size_vram": 0,
+            "context_length": 4096,
+        }
+
+        def fake_get(url, timeout=5):
+            class R:
+                status_code = 200
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"models": [model_entry]}
+
+            return R()
+
+        monkeypatch.setattr(metrics_mod.requests, "get", fake_get)
+        monkeypatch.setattr(metrics_mod, "SAMPLE_SEC", 0.01)
+        monkeypatch.setattr(metrics_mod, "CPU_FALLBACK_CHECK_INTERVAL_S", 0.02)
+
+        sampler = metrics_mod.Sampler("granite4.1-guardian:8b-bf16")
+        sampler.start()
+        import time as _time
+
+        _time.sleep(0.05)
+        sampler.stop()
+        sampler.join(timeout=5)
+
+        assert sampler.cpu_fallback_detected is True
