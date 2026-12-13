@@ -145,6 +145,27 @@ def delete(model: str) -> bool:
         return False
 
 
+def stop(model: str) -> bool:
+    """Stop a running Ollama model (CPU fallback). Returns True on success.
+
+    A 404 (model not found / already stopped) is treated as success since the
+    model is no longer running. Falls back to ``delete()`` if stop fails for
+    any other reason.
+    """
+    try:
+        r = requests.post(f"{BASE_URL}/api/stop", json={"model": model}, timeout=30)
+        r.raise_for_status()
+        log.info(f"stopped {model} (cpu fallback)")
+        return True
+    except requests.RequestException as e:
+        msg = str(e)
+        if "404" in msg or "Not Found" in msg:
+            log.info(f"stop {model}: already not running (404)")
+            return True
+        log.error(f"stop {model}: {e}; falling back to delete")
+        return delete(model)
+
+
 def pull(model: str) -> tuple[bool, str]:
     """Pull a model from the Ollama registry.
 

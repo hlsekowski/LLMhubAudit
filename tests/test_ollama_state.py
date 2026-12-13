@@ -105,3 +105,36 @@ class TestDiskGuard:
         # Just sanity-check that free_pct works on the real root.
         pct = state.free_pct("/")
         assert pct >= 0
+
+
+class TestStop:
+    """Tests for stop() (Issue #6)."""
+
+    def test_stop_calls_ollama_stop(self, monkeypatch):
+        calls = []
+
+        def fake_post(url, json=None, timeout=10):
+            class R:
+                status_code = 200
+
+                def raise_for_status(self):
+                    pass
+
+            calls.append((url, json))
+            return R()
+
+        monkeypatch.setattr(state.requests, "post", fake_post)
+        assert state.stop("granite4.1-guardian:8b-bf16") is True
+        assert calls == [
+            (
+                f"{state.BASE_URL}/api/stop",
+                {"model": "granite4.1-guardian:8b-bf16"},
+            )
+        ]
+
+    def test_stop_returns_false_on_error(self, monkeypatch):
+        def fake_post(url, json=None, timeout=10):
+            raise state.requests.RequestException("boom")
+
+        monkeypatch.setattr(state.requests, "post", fake_post)
+        assert state.stop("llama3:8b") is False

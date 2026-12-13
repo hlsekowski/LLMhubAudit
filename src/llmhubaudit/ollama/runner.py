@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import time
 from typing import Any
 
@@ -19,7 +20,12 @@ from .config import (
     TEST_TOOL,
 )
 from .metrics import _extract_timing, _percentile, compute_score
-from .state import ollama_alive
+from .state import ollama_alive, stop
+
+# Maximum seconds to wait for a single stream chunk before aborting.
+# Prevents a blocked stream (no chunks from Ollama) from hanging forever
+# while the sampler has already detected a CPU fallback.
+STREAM_CHUNK_TIMEOUT_S = 600
 
 
 def _make_tool_call_obj(name: str, arguments: dict[str, Any]) -> Any:
@@ -219,12 +225,32 @@ def _is_tool_result(content: str) -> bool:
     return False
 
 
-def _stream_chat(model: str, prompt: str, tools: list[dict[str, Any]]) -> dict[str, Any]:
+def _stream_chat(
+    model: str,
+    prompt: str,
+    tools: list[dict[str, Any]],
+    sampler: Any = None,
+) -> dict[str, Any]:
     """Streaming chat that records TTFT, inter-token latency, tool calls,
     and timing metadata. Returns an error dict on exception rather than
     raising, so the caller can classify (e.g. server down vs. ordinary
     error).
     """
+    # CPU fallback check before starting (Issue #6): if the sampler already
+    # detected a CPU fallback, do not start the stream at all.
+    if sampler is not None and sampler.cpu_fallback_detected:
+        return {
+            "error": "CPU fallback: model ran on CPU not only GPU",
+            "content": "",
+            "tool_calls": [],
+            "duration_s": 0.0,
+            "ttft_ms": 0.0,
+            "itl_ms_list": [],
+            "chunks": 0,
+            "meta": {},
+            "cpu_fallback": True,
+        }
+
     start = time.time()
     first_byte_time: float | None = None
     content_chunk_times: list[float] = []
@@ -232,6 +258,17 @@ def _stream_chat(model: str, prompt: str, tools: list[dict[str, Any]]) -> dict[s
     tool_calls: list[Any] = []
     meta: dict[str, Any] = {}
 
+    # Stream chunk timeout: abort if no chunk arrives within the window.
+    # This prevents a blocked stream from hanging forever when the sampler
+    # has already detected a CPU fallback but Ollama stops sending chunks.
+    _timeout_triggered = False
+
+    def _on_timeout(signum: int, frame: Any) -> None:
+        nonlocal _timeout_triggered
+        _timeout_triggered = True
+        raise TimeoutError("stream chunk timeout")
+
+    old_handler = signal.signal(signal.SIGALRM, _on_timeout)
     try:
         stream = ollama.chat(
             model=model,
@@ -241,6 +278,22 @@ def _stream_chat(model: str, prompt: str, tools: list[dict[str, Any]]) -> dict[s
             stream=True,
         )
         for chunk in stream:
+            signal.alarm(0)  # reset the alarm on each received chunk
+            # CPU fallback check during streaming (Issue #6): interrupt
+            # immediately if the sampler detected any CPU usage.
+            if sampler is not None and sampler.cpu_fallback_detected:
+                return {
+                    "error": "CPU fallback: model ran on CPU not only GPU",
+                    "content": "".join(content_parts),
+                    "tool_calls": tool_calls,
+                    "duration_s": time.time() - start,
+                    "ttft_ms": 0.0,
+                    "itl_ms_list": [],
+                    "chunks": len(content_chunk_times),
+                    "meta": meta,
+                    "cpu_fallback": True,
+                }
+            signal.alarm(STREAM_CHUNK_TIMEOUT_S)  # re-arm for next chunk
             now = time.time()
             for attr in (
                 "load_duration",
@@ -270,7 +323,25 @@ def _stream_chat(model: str, prompt: str, tools: list[dict[str, Any]]) -> dict[s
         full_content = "".join(content_parts)
         parsed_tool_calls = _parse_tool_calls_from_content(full_content)
         tool_calls.extend(parsed_tool_calls)
+    except TimeoutError:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
+        return {
+            "error": f"stream chunk timeout: no chunk within {STREAM_CHUNK_TIMEOUT_S}s",
+            "content": "".join(content_parts),
+            "tool_calls": tool_calls,
+            "duration_s": time.time() - start,
+            "ttft_ms": 0.0,
+            "itl_ms_list": [],
+            "chunks": len(content_chunk_times),
+            "meta": meta,
+            "cpu_fallback": (
+                _timeout_triggered and (sampler is not None and sampler.cpu_fallback_detected)
+            ),
+        }
     except Exception as e:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
         return {
             "error": f"{type(e).__name__}: {str(e)[:200]}",
             "content": "".join(content_parts),
@@ -281,6 +352,9 @@ def _stream_chat(model: str, prompt: str, tools: list[dict[str, Any]]) -> dict[s
             "chunks": len(content_chunk_times),
             "meta": meta,
         }
+
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, old_handler)
 
     duration = time.time() - start
     ttft_ms = round((first_byte_time - start) * 1000, 1) if first_byte_time else 0.0
@@ -410,8 +484,18 @@ def run_test(model: str, baseline_swap_used_mb: str | float = "") -> dict[str, A
     sampler = Sampler(model)
     sampler.start()
     try:
+        # CPU fallback check before cold pass (Issue #6).
+        if sampler.cpu_fallback_detected:
+            stop(model)
+            r["status"] = "FAILED_STREAM_ERROR"
+            r["failure_reason"] = (
+                "CPU fallback: model ran on CPU not only GPU; "
+                f"ps_gpu_pct={sampler.ps.get('ps_gpu_pct') if sampler.ps else ''}"
+            )
+            return r
+
         # ── COLD pass ──
-        cold = _stream_chat(model, TEST_PROMPT_COLD, [TEST_TOOL])
+        cold = _stream_chat(model, TEST_PROMPT_COLD, [TEST_TOOL], sampler)
         if cold["error"] and not ollama_alive():
             raise ConnectionError(f"server down after error: {cold['error']}")
 
@@ -433,15 +517,35 @@ def run_test(model: str, baseline_swap_used_mb: str | float = "") -> dict[str, A
             ]
             r["tool_call_details"] = json.dumps(details)[:300]
 
+        # CPU fallback check during cold pass (Issue #6).
+        if sampler.cpu_fallback_detected:
+            stop(model)
+            r["status"] = "FAILED_STREAM_ERROR"
+            r["failure_reason"] = (
+                "CPU fallback: model ran on CPU not only GPU; "
+                f"ps_gpu_pct={sampler.ps.get('ps_gpu_pct') if sampler.ps else ''}"
+            )
+            return r
+
         if not ok_c:
             r["status"] = status_c
             r["failure_reason"] = reason_c
             return r
 
         # ── WARM pass ──
-        warm = _stream_chat(model, TEST_PROMPT_WARM, [TEST_TOOL])
+        warm = _stream_chat(model, TEST_PROMPT_WARM, [TEST_TOOL], sampler)
         if warm["error"] and not ollama_alive():
             raise ConnectionError(f"server down during warm pass: {warm['error']}")
+
+        # CPU fallback check during warm pass (Issue #6).
+        if sampler.cpu_fallback_detected:
+            stop(model)
+            r["status"] = "FAILED_STREAM_ERROR"
+            r["failure_reason"] = (
+                "CPU fallback: model ran on CPU not only GPU; "
+                f"ps_gpu_pct={sampler.ps.get('ps_gpu_pct') if sampler.ps else ''}"
+            )
+            return r
 
         ok_w, status_w, reason_w, _, _ = _validate_tool_result(warm)
         r["ttft_warm_ms"] = warm["ttft_ms"]
@@ -472,4 +576,14 @@ def run_test(model: str, baseline_swap_used_mb: str | float = "") -> dict[str, A
         sampler.stop()
         sampler.join(timeout=5)
         r["resources"] = sampler.summary(baseline_swap_used_mb)
+        # CPU fallback check (Issue #6): if continuous monitoring detected a
+        # CPU fallback and the model hasn't already been stopped, stop it now.
+        # stop() is idempotent (404 → success), so calling it again is safe.
+        if sampler.cpu_fallback_detected and r["status"] != "FAILED_STREAM_ERROR":
+            stop(model)
+            r["status"] = "FAILED_STREAM_ERROR"
+            r["failure_reason"] = (
+                "CPU fallback: model ran on CPU not only GPU; "
+                f"ps_gpu_pct={sampler.ps.get('ps_gpu_pct') if sampler.ps else ''}"
+            )
         r["score"] = compute_score(r)
