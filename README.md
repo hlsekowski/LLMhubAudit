@@ -22,3 +22,18 @@ python -m llmhubaudit.ollama.cli <model> [options]
 See [`docs/ollama.md`](docs/ollama.md) for the full CLI reference, status
 codes, and module layout.
 
+## NVIDIA model drift script
+
+`scripts/nvidia/check_nvidia_model_drift.py` is a standalone audit script that reports NVIDIA
+model candidates for the opt-in OpenCode drift check. It loads `models_policy.json` and
+`opencode.json` from the repo root, discovers NVIDIA catalog models, smoke-tests them, and
+reports candidates to add or remove without mutating any config. It uses only the Python
+standard library and requires no third-party dependencies.
+
+Copy `models_policy.example.json` to `models_policy.json` and `opencode.example.json` to
+`opencode.json`, then run:
+
+```bash
+python scripts/nvidia/check_nvidia_model_drift.py
+```
+

@@ -16,9 +16,13 @@ LLMhubAudit/
 ├── requirements-dev.txt      # dev tooling
 ├── requirements-test.txt     # test tooling
 ├── config.example.yaml       # example YAML config (copy to config.yaml)
+├── models_policy.example.json  # example NVIDIA model policy (copy to models_policy.json)
+├── opencode.example.json     # example OpenCode config (copy to opencode.json)
 ├── .github/workflows/ci.yml  # GitHub Actions CI
 ├── .pre-commit-config.yaml   # pre-commit hooks
 ├── .gitignore
+├── scripts/nvidia/           # NVIDIA audit scripts (standalone)
+│   └── check_nvidia_model_drift.py   # opt-in NVIDIA model drift check
 ├── src/llmhubaudit/__init__.py   # package init (__version__ = "0.1.0")
 ├── tests/__init__.py         # tests package placeholder
 └── src/llmhubaudit/ollama/   # Ollama audit package
@@ -65,4 +69,13 @@ pre-commit run --all-files
 2. Do not import from `llmhubaudit`.
 3. Declare any third-party deps the script needs in the script's docstring or a hub-specific requirements file.
 4. Ruff ignores `scripts/`, so the script won't fail lint hooks.
+
+## NVIDIA model drift script
+
+`scripts/nvidia/check_nvidia_model_drift.py` is a standalone audit script (moved from
+hlsekowski/sdd4gh in issue #5). It loads `models_policy.json` and `opencode.json` from the
+repo root, discovers NVIDIA catalog models, smoke-tests them, and reports candidates to add
+or remove without mutating any config. Copy `models_policy.example.json` and
+`opencode.example.json` to their non-example names to run it. It uses only the Python standard
+library and requires no third-party dependencies.
 

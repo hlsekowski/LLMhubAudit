@@ -1,0 +1,50 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "sentinel",
+  "model": "ollama/gemma4-12b-32k",
+  "providers": {
+    "ollama": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "name": "Ollama (local)",
+      "settings": {
+        "baseURL": "http://localhost:11434/v1"
+      },
+      "models": {
+        "gemma4-12b-32k": {
+          "name": "Gemma 4 12B 32k",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        }
+      }
+    },
+    "nvidia": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "name": "NVIDIA NIM",
+      "settings": {
+        "baseURL": "https://integrate.api.nvidia.com/v1",
+        "apiKey": "{file:~/.secrets/nvidia_key}"
+      },
+      "models": {
+        "nvidia/nemotron-3.5-super-vl-120b-a12b": {
+          "name": "Nemotron 3.5 Super VL 120B",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 16384
+          }
+        }
+      }
+    }
+  }
+}
