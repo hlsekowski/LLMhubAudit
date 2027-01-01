@@ -15,11 +15,41 @@ def load_policy(path: Path = POLICY_PATH) -> dict[str, Any]:
         policy = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as error:
         raise RuntimeError(f"cannot load model policy {path}: {error}") from error
-    if policy.get("schema_version") != 1:
+    if policy.get("schema_version") not in (1, 2):
         raise RuntimeError("unsupported models_policy.json schema_version")
     if not isinstance(policy.get("nvidia"), dict):
         raise RuntimeError("models_policy.json has no nvidia policy")
     return cast(dict[str, Any], policy)
+
+
+def resolve_functionalities(policy: dict[str, Any]) -> list[dict[str, Any]]:
+    """Resolve the nvidia policy's functionality references.
+
+    In schema_version 2, ``nvidia.functionalities`` is a list of functionality
+    ids that are defined at the top level of the policy. In schema_version 1,
+    they are inline functionality dicts under ``nvidia.functionalities``.
+    """
+    nvidia = policy.get("nvidia", {})
+    if not isinstance(nvidia, dict):
+        return []
+    refs = nvidia.get("functionalities")
+    if isinstance(refs, list) and refs and all(isinstance(r, dict) for r in refs):
+        return cast(list[dict[str, Any]], refs)
+    if isinstance(refs, list):
+        top_level = policy.get("functionalities")
+        if not isinstance(top_level, list):
+            return []
+        by_id = {
+            item.get("id"): item
+            for item in top_level
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
+        resolved: list[dict[str, Any]] = []
+        for ref in refs:
+            if isinstance(ref, str) and ref in by_id:
+                resolved.append(by_id[ref])
+        return resolved
+    return []
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:

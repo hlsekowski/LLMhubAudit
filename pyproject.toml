@@ -92,6 +92,7 @@ markers = [
     "ollama: tests requiring Ollama",
     "nvidia: tests requiring NVIDIA API",
     "gemini: tests requiring Gemini API",
+    "live: live tests that load models; never run in CI",
 ]
 addopts = ["--strict-markers"]
 filterwarnings = ["error::DeprecationWarning", "error::PendingDeprecationWarning"]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from llmhubaudit.nvidia.config import load_policy
+from llmhubaudit.nvidia.config import load_policy, resolve_functionalities
 from llmhubaudit.nvidia.discovery import (
     catalog_entries,
     catalog_model_ids,
@@ -186,13 +186,21 @@ class TestLoadPolicy:
 
     def test_wrong_schema(self, tmp_path, monkeypatch):
         bad = tmp_path / "bad.json"
-        bad.write_text('{"schema_version": 2}')
+        bad.write_text('{"schema_version": 3}')
         try:
             load_policy(bad)
         except RuntimeError as error:
             assert "unsupported models_policy.json schema_version" in str(error)
         else:  # pragma: no cover - should not reach
             raise AssertionError("expected RuntimeError")
+
+    def test_schema_version_2_loads(self, tmp_path, monkeypatch):
+        bad = tmp_path / "policy.json"
+        bad.write_text(
+            '{"schema_version": 2, "nvidia": {}, "functionalities": []}'
+        )
+        policy = load_policy(bad)
+        assert policy["schema_version"] == 2
 
     def test_missing_nvidia(self, tmp_path, monkeypatch):
         bad = tmp_path / "bad.json"
@@ -205,7 +213,54 @@ class TestLoadPolicy:
             raise AssertionError("expected RuntimeError")
 
 
-class TestMatchedModels:
+class TestResolveFunctionalities:
+    """Tests for resolve_functionalities across schema versions."""
+
+    def test_schema_v1_inline_functionalities(self):
+        policy = {
+            "schema_version": 1,
+            "nvidia": {
+                "functionalities": [
+                    {"id": "coding", "name_patterns": ["*code*"]},
+                ]
+            },
+        }
+        assert resolve_functionalities(policy) == [
+            {"id": "coding", "name_patterns": ["*code*"]}
+        ]
+
+    def test_schema_v2_id_refs(self):
+        policy = {
+            "schema_version": 2,
+            "functionalities": [
+                {"id": "coding", "name_patterns": ["*code*"]},
+                {"id": "general-purpose", "name_patterns": ["*"]},
+            ],
+            "nvidia": {
+                "functionalities": ["coding", "general-purpose"],
+            },
+        }
+        assert resolve_functionalities(policy) == [
+            {"id": "coding", "name_patterns": ["*code*"]},
+            {"id": "general-purpose", "name_patterns": ["*"]},
+        ]
+
+    def test_schema_v2_unknown_id_skipped(self):
+        policy = {
+            "schema_version": 2,
+            "functionalities": [
+                {"id": "coding", "name_patterns": ["*code*"]},
+            ],
+            "nvidia": {
+                "functionalities": ["coding", "does-not-exist"],
+            },
+        }
+        assert resolve_functionalities(policy) == [
+            {"id": "coding", "name_patterns": ["*code*"]}
+        ]
+
+    def test_missing_functionalities_returns_empty(self):
+        assert resolve_functionalities({"schema_version": 2, "nvidia": {}}) == []
     """Tests for matched_models policy filtering."""
 
     def test_matches_functionality(self):

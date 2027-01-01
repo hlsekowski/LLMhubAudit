@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from .client import http_json, http_text
+from .config import resolve_functionalities
 
 
 def catalog_model_ids(payload: object) -> set[str]:
@@ -55,8 +56,8 @@ def matches_functionality(model_id: str, functionality: dict[str, Any]) -> bool:
 
 
 def matched_models(model_ids: set[str], policy: dict[str, Any]) -> set[str]:
-    functionalities = policy["nvidia"].get("functionalities")
-    if not isinstance(functionalities, list):
+    functionalities = resolve_functionalities(policy)
+    if not functionalities:
         return set()
     matched: set[str] = set()
     for model_id in model_ids:
