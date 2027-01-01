@@ -55,6 +55,7 @@
   },
   "ollama": {
     "base_url": "http://localhost:11434",
+    "functionalities": ["coding", "cybersecurity", "general-purpose"],
     "require_capabilities": ["tools"],
     "exclude": { "tag_suffixes": ["-cloud", "-mlx"], "remote": true },
     "ignore": [],
